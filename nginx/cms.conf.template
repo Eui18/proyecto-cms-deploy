@@ -1,0 +1,61 @@
+# Redirección HTTP -> HTTPS + desafío ACME de Let's Encrypt
+server {
+    listen 80;
+    server_name ${CMS_DOMAIN} ${METRICS_DOMAIN};
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# Panel Administrativo (Frontend CMS + BFF)
+server {
+    listen 443 ssl http2;
+    server_name ${CMS_DOMAIN};
+
+    ssl_certificate /etc/letsencrypt/live/${CMS_DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${CMS_DOMAIN}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    client_max_body_size 10m;
+
+    location / {
+        proxy_pass http://frontend-cms:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+# Recepción pública de eventos de métricas desde landing-Vio
+server {
+    listen 443 ssl http2;
+    server_name ${METRICS_DOMAIN};
+
+    ssl_certificate /etc/letsencrypt/live/${METRICS_DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${METRICS_DOMAIN}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # Solo exponer públicamente ingesta y salud; consultas admin permanecen protegidas por X-API-Key
+    location /api/v1/events {
+        proxy_pass http://metrics-api:8002/api/v1/events;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location /api/health {
+        proxy_pass http://metrics-api:8002/api/health;
+    }
+
+    location / {
+        return 404;
+    }
+}

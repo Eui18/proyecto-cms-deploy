@@ -1,0 +1,219 @@
+services:
+  # ============================================================================
+  # 3 Bases de Datos PostgreSQL Independientes
+  # ============================================================================
+  postgres-core:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cms_db
+      POSTGRES_USER: cms_user
+      POSTGRES_PASSWORD: ${POSTGRES_CORE_PASSWORD}
+    volumes:
+      - pg_core_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cms_user -d cms_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cms_internal
+
+  postgres-builder:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: builder_db
+      POSTGRES_USER: builder_user
+      POSTGRES_PASSWORD: ${POSTGRES_BUILDER_PASSWORD}
+    volumes:
+      - pg_builder_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U builder_user -d builder_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cms_internal
+
+  postgres-metrics:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: metrics_db
+      POSTGRES_USER: metrics_user
+      POSTGRES_PASSWORD: ${POSTGRES_METRICS_PASSWORD}
+    volumes:
+      - pg_metrics_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U metrics_user -d metrics_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cms_internal
+
+  # ============================================================================
+  # 3 APIs Independientes
+  # ============================================================================
+  cms-core:
+    build:
+      context: ../api-cms
+    restart: unless-stopped
+    depends_on:
+      postgres-core:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg2://cms_user:${POSTGRES_CORE_PASSWORD}@postgres-core:5432/cms_db
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY}
+      AUTH_TOKEN_EXPIRE_MINUTES: ${AUTH_TOKEN_EXPIRE_MINUTES:-480}
+      ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD}
+      BUILDER_API_URL: http://builder-api:8001
+      BUILDER_API_KEY: ${BUILDER_API_KEY}
+      BUILDER_TIMEOUT_SECONDS: 20
+      METRICS_API_URL: http://metrics-api:8002
+      METRICS_ADMIN_API_KEY: ${METRICS_ADMIN_API_KEY}
+      METRICS_TIMEOUT_SECONDS: 5
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - cms_internal
+
+  builder-api:
+    build:
+      context: ../Builder-API
+    restart: unless-stopped
+    depends_on:
+      postgres-builder:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg2://builder_user:${POSTGRES_BUILDER_PASSWORD}@postgres-builder:5432/builder_db
+      OUTPUT_DIR: /app/output
+      API_KEY: ${BUILDER_API_KEY}
+      METRICS_INGEST_URL: ${METRICS_INGEST_URL}
+      GITHUB_TOKEN: ${GITHUB_TOKEN}
+      GITHUB_REPO: ${GITHUB_REPO:-Eui18/landing-Vio}
+      GITHUB_BRANCH: ${GITHUB_BRANCH:-main}
+    volumes:
+      - builder_output:/app/output
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - cms_internal
+
+  metrics-api:
+    build:
+      context: ../Metrics-API
+    restart: unless-stopped
+    depends_on:
+      postgres-metrics:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg2://metrics_user:${POSTGRES_METRICS_PASSWORD}@postgres-metrics:5432/metrics_db
+      METRICS_ADMIN_API_KEY: ${METRICS_ADMIN_API_KEY}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/api/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - cms_internal
+
+  # ============================================================================
+  # Frontend Next.js (BFF)
+  # ============================================================================
+  frontend-cms:
+    build:
+      context: ../frontend-cms
+    restart: unless-stopped
+    depends_on:
+      cms-core:
+        condition: service_healthy
+      metrics-api:
+        condition: service_healthy
+    environment:
+      CMS_CORE_API_URL: http://cms-core:8000
+      METRICS_API_URL: http://metrics-api:8002
+      METRICS_ADMIN_API_KEY: ${METRICS_ADMIN_API_KEY}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - cms_internal
+
+  # ============================================================================
+  # Proxy Inverso Nginx + Certificados Let's Encrypt
+  # ============================================================================
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - frontend-cms
+      - metrics-api
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CMS_DOMAIN: ${CMS_DOMAIN}
+      METRICS_DOMAIN: ${METRICS_DOMAIN}
+    volumes:
+      - ./nginx/cms.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - certbot_www:/var/www/certbot:ro
+      - certbot_conf:/etc/letsencrypt:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - cms_internal
+
+  certbot:
+    image: certbot/certbot:latest
+    volumes:
+      - certbot_www:/var/www/certbot
+      - certbot_conf:/etc/letsencrypt
+    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do certbot renew; sleep 12h & wait $${!}; done;'"
+
+volumes:
+  pg_core_data:
+  pg_builder_data:
+  pg_metrics_data:
+  builder_output:
+  certbot_www:
+  certbot_conf:
+
+networks:
+  cms_internal:
+    driver: bridge
