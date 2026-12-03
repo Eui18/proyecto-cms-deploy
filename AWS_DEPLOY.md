@@ -1,70 +1,277 @@
-# Guía de Despliegue en AWS EC2 — Ecosistema Violeta CMS
+# Guía de despliegue en AWS EC2 — Proyecto CMS
 
-## 1. Arquitectura en AWS EC2
+## 1. Arquitectura
 
-Todo el ecosistema corre en una instancia **AWS EC2 (Ubuntu 24.04 LTS, mínimo `t3.small` con 2 GB RAM)** mediante Docker Compose y Nginx como proxy inverso con TLS (Let's Encrypt):
+El ecosistema se desplegará en **una sola instancia AWS EC2 con Ubuntu 24.04 LTS**, utilizando Docker Compose para administrar los servicios y Nginx como proxy inverso con HTTPS.
 
-- **Red pública (Nginx, puertos `80` y `443`):**
-  - `https://<CMS_DOMAIN>` → `frontend-cms:3000` (panel administrativo + BFF).
-  - `https://<METRICS_DOMAIN>/api/v1/events` → `metrics-api:8002` (ingesta pública desde `landing-Vio`).
-- **Red privada interna (`cms_internal`, sin puertos expuestos a internet):**
-  - `cms-core:8000` ↔ `postgres-core:5432` (`pg_core_data`)
-  - `builder-api:8001` ↔ `postgres-builder:5432` (`pg_builder_data`)
-  - `metrics-api:8002` ↔ `postgres-metrics:5432` (`pg_metrics_data`)
+### Servicios públicos
 
----
+- `https://CMS_DOMAIN` → Frontend Next.js (`frontend-cms:3000`).
+- `https://METRICS_DOMAIN/api/v1/events` → API de métricas (`metrics-api:8002`).
 
-## 2. Seguridad en AWS EC2 (Security Group)
+### Servicios internos
 
-Configura el Security Group de la instancia EC2 permitiendo **únicamente**:
-- **TCP `22` (SSH):** restringido a **tu IP pública** (no `0.0.0.0/0`).
-- **TCP `80` (HTTP):** `0.0.0.0/0` (requerido para validación HTTP-01 de Let's Encrypt y redirección a HTTPS).
-- **TCP `443` (HTTPS):** `0.0.0.0/0`.
-- **No abras** los puertos `3000`, `5432`, `8000`, `8001` ni `8002` en el Security Group.
+- `cms-core:8000` ↔ `postgres-core:5432`.
+- `builder-api:8001` ↔ `postgres-builder:5432`.
+- `metrics-api:8002` ↔ `postgres-metrics:5432`.
 
----
+Las bases de datos tendrán volúmenes persistentes independientes. Los servicios internos no expondrán sus puertos directamente a Internet.
 
-## 3. Dominios y DNS requeridos
+## 2. Recursos recomendados de EC2
 
-Crea dos registros **A** en tu proveedor DNS apuntando a la **IP elástica (Elastic IP)** de tu instancia EC2:
-1. `<CMS_DOMAIN>` (ej. `cms.tudominio.com`) → `<IP_EC2>`
-2. `<METRICS_DOMAIN>` (ej. `metrics.tudominio.com`) → `<IP_EC2>`
+- Sistema operativo: Ubuntu Server 24.04 LTS.
+- Instancia recomendada para comenzar: `t3.medium` (2 vCPU, 4 GB RAM).
+- Almacenamiento: SSD EBS, recomendable 30 GB o más.
+- Elastic IP: recomendable para mantener una dirección pública estable.
 
----
+Una instancia `t3.small` de 2 GB puede servir para pruebas muy ligeras, pero existe riesgo de falta de memoria al construir y ejecutar todos los servicios.
 
-## 4. Instalación y primer arranque en EC2
+## 3. Security Group
+
+Configurar las siguientes reglas de entrada:
+
+| Puerto | Protocolo | Origen | Uso |
+|---|---|---|---|
+| 22 | TCP | Tu IP pública | SSH |
+| 80 | TCP | 0.0.0.0/0 | HTTP y validación Let's Encrypt |
+| 443 | TCP | 0.0.0.0/0 | HTTPS |
+
+No abrir los puertos 3000, 5432, 8000, 8001 ni 8002.
+
+## 4. Dominios y DNS
+
+Configurar dos registros DNS tipo A apuntando a la Elastic IP de EC2:
+
+1. `CMS_DOMAIN` → IP pública de EC2.
+2. `METRICS_DOMAIN` → IP pública de EC2.
+
+Los dos dominios deben resolver correctamente antes de solicitar los certificados TLS.
+
+## 5. Estructura de carpetas en EC2
+
+La estructura debe respetar las rutas utilizadas en `docker-compose.yml`:
+
+```text
+~/proyecto-cms/
+├── api-cms/
+├── Builder-API/
+├── Metrics-API/
+├── frontend-cms/
+└── deploy/
+    ├── docker-compose.yml
+    ├── .env.production.example
+    ├── .gitignore
+    ├── AWS_DEPLOY.md
+    ├── nginx/
+    │   └── cms.conf.template
+    └── scripts/
+        ├── init-ssl.sh
+        └── deploy.sh
+```
+
+El repositorio `landing-Vio` se mantiene independiente y no necesita clonarse en EC2 para construir el CMS: Builder publica los cambios en GitHub mediante su token.
+
+## 6. Instalación de Docker en Ubuntu 24.04
+
+Conectarse a EC2 mediante SSH y ejecutar:
 
 ```bash
-# 1. Instalar Docker y Docker Compose plugin en Ubuntu
-sudo apt-get update && sudo apt-get install -y docker.io docker-compose-plugin
-sudo usermod -aG docker $USER
-# (Cierra y vuelve a abrir tu sesión SSH)
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl
 
-# 2. Clonar los repositorios en la misma carpeta padre:
-#    ~/violeta-cms/Api_cms
-#    ~/violeta-cms/Builder-API
-#    ~/violeta-cms/Metrics-API
-#    ~/violeta-cms/frontend-cms
-#    ~/violeta-cms/deploy  (carpeta con docker-compose.yml, nginx/, scripts/)
+sudo install -m 0755 -d /etc/apt/keyrings
 
-# 3. Configurar variables de producción
-cd ~/violeta-cms/deploy
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+  -o /etc/apt/keyrings/docker.asc
+
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+
+echo \
+  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
+  $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
+  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+sudo apt-get update
+
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+sudo systemctl enable --now docker
+
+sudo usermod -aG docker "$USER"
+```
+
+Cerrar la sesión SSH y volver a conectarse para aplicar el grupo Docker.
+
+Comprobar:
+
+```bash
+docker --version
+docker compose version
+```
+
+## 7. Clonar los repositorios
+
+Crear la carpeta principal:
+
+```bash
+mkdir -p ~/proyecto-cms
+cd ~/proyecto-cms
+```
+
+Clonar los repositorios:
+
+```bash
+git clone https://github.com/Eui18/Api_cms.git api-cms
+
+git clone https://github.com/Eui18/Builder-API.git Builder-API
+
+git clone https://github.com/Eui18/Metrics-API.git Metrics-API
+
+git clone https://github.com/Eui18/frontend-cms.git frontend-cms
+
+git clone https://github.com/Eui18/proyecto-cms-deploy.git deploy
+```
+
+Si alguno de los repositorios es privado, configurar previamente la autenticación de GitHub en EC2.
+
+Comprobar que todos los directorios existan:
+
+```bash
+ls -la ~/proyecto-cms
+```
+
+## 8. Configurar variables de producción
+
+Entrar en la carpeta de despliegue:
+
+```bash
+cd ~/proyecto-cms/deploy
+```
+
+Crear el archivo privado de variables:
+
+```bash
 cp .env.production.example .env
-nano .env   # Completa dominios, contraseñas de Postgres, AUTH_SECRET_KEY, GITHUB_TOKEN, etc.
+chmod 600 .env
+nano .env
+```
 
-# 4. Generar certificados HTTPS (Let's Encrypt)
+Completar los siguientes valores:
+
+- `CMS_DOMAIN`
+- `METRICS_DOMAIN`
+- `CERTBOT_EMAIL`
+- `POSTGRES_CORE_PASSWORD`
+- `POSTGRES_BUILDER_PASSWORD`
+- `POSTGRES_METRICS_PASSWORD`
+- `AUTH_SECRET_KEY`
+- `ADMIN_BOOTSTRAP_USERNAME`
+- `ADMIN_BOOTSTRAP_PASSWORD`
+- `BUILDER_API_KEY`
+- `METRICS_ADMIN_API_KEY`
+- `GITHUB_TOKEN`
+- `GITHUB_REPO`
+- `GITHUB_BRANCH`
+- `METRICS_INGEST_URL`
+- `ALLOWED_ORIGINS`
+
+Generar contraseñas y claves fuertes, únicas y privadas.
+
+Importante: las contraseñas de PostgreSQL se utilizan dentro de las URL de conexión. Para evitar errores de codificación, utilizar contraseñas compatibles con URL o codificar correctamente los caracteres especiales.
+
+Nunca subir el archivo `.env` a GitHub.
+
+## 9. Comprobación de rutas y configuración
+
+Antes de construir las imágenes:
+
+```bash
+docker compose config --quiet
+```
+
+Si no devuelve errores, comprobar que Docker pueda localizar los proyectos:
+
+```bash
+ls ../api-cms
+ls ../Builder-API
+ls ../Metrics-API
+ls ../frontend-cms
+```
+
+También comprobar que los endpoints de healthcheck configurados en Compose existan en cada aplicación.
+
+## 10. Certificados HTTPS
+
+Los dominios deben resolver a la IP de EC2 y el puerto 80 debe estar accesible desde Internet.
+
+Después, generar los certificados:
+
+```bash
 chmod +x scripts/init-ssl.sh scripts/deploy.sh
-./scripts/init-ssl.sh
 
-# 5. Levantar todo el ecosistema en producción
+./scripts/init-ssl.sh
+```
+
+El script utiliza Certbot en modo standalone, por lo que el puerto 80 debe estar libre durante la solicitud inicial.
+
+Después de generar los certificados, ejecutar:
+
+```bash
 ./scripts/deploy.sh
 ```
 
----
+**Nota sobre renovación:** la configuración actual del servicio Certbot no garantiza la renovación mientras Nginx ocupa el puerto 80. Antes de considerar el despliegue listo para producción, configurar la renovación con webroot o un procedimiento que detenga temporalmente Nginx, ejecute Certbot y lo vuelva a iniciar. No asumir que la renovación automática ya funciona.
 
-## 5. Operación, logs y respaldos
+## 11. Comprobar los servicios
 
-- **Ver estado y healthchecks:** `docker compose ps`
-- **Ver logs en tiempo real:** `docker compose logs -f cms-core builder-api metrics-api frontend-cms nginx`
-- **Actualizar tras cambios en repositorios:** ejecutar `git pull` en el repo actualizado y luego `./scripts/deploy.sh`.
-- **Respaldo de PostgreSQL:** cada base tiene su volumen persistente (`pg_core_data`, `pg_builder_data`, `pg_metrics_data`). Puedes respaldarlos con `docker compose exec postgres-core pg_dump -U cms_user cms_db > backup_core.sql` (análogo para `builder_db` y `metrics_db`).
+Verificar los contenedores:
+
+```bash
+docker compose ps
+```
+
+Consultar logs:
+
+```bash
+docker compose logs -f cms-core builder-api metrics-api frontend-cms nginx
+```
+
+Verificar que todos los healthchecks estén correctos.
+
+Probar desde el navegador:
+
+- `https://CMS_DOMAIN`
+- `https://METRICS_DOMAIN/api/health`
+
+## 12. Actualizar el sistema
+
+Cuando se publiquen cambios en alguno de los repositorios:
+
+```bash
+cd ~/proyecto-cms/api-cms
+git pull
+
+cd ~/proyecto-cms/deploy
+./scripts/deploy.sh
+```
+
+Si se actualiza otro servicio, ejecutar `git pull` en su carpeta correspondiente antes de reconstruir.
+
+## 13. Respaldos de bases de datos
+
+Crear respaldos individuales:
+
+```bash
+docker compose exec -T postgres-core \
+  pg_dump -U cms_user cms_db > backup_core.sql
+
+docker compose exec -T postgres-builder \
+  pg_dump -U builder_user builder_db > backup_builder.sql
+
+docker compose exec -T postgres-metrics \
+  pg_dump -U metrics_user metrics_db > backup_metrics.sql
+```
+
+Guardar los respaldos fuera de la instancia o en almacenamiento seguro de AWS.
+
+Los volúmenes persistentes ayudan a conservar los datos al recrear contenedores, pero no sustituyen los respaldos.
