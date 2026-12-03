@@ -173,6 +173,47 @@ services:
       - cms_internal
 
   # ============================================================================
+  # Blog Independiente Next.js (blog-Vio)
+  # ============================================================================
+  blog-vio:
+    build:
+      context: ../blog-Vio
+      args:
+        NEXT_PUBLIC_SITE_NAME: ${BLOG_SITE_NAME:-Clover Journal}
+        NEXT_PUBLIC_SITE_TAGLINE: ${BLOG_SITE_TAGLINE:-Un jardín de ideas, código y sueños}
+        NEXT_PUBLIC_SITE_URL: https://${BLOG_DOMAIN}
+        NEXT_PUBLIC_METRICS_API_BASE_URL: https://${METRICS_DOMAIN}
+        NEXT_PUBLIC_METRICS_PROJECT_ID: blog
+        NEXT_PUBLIC_DATA_SOURCE_MODE: api
+    restart: unless-stopped
+    depends_on:
+      cms-core:
+        condition: service_healthy
+    environment:
+      CMS_API_BASE_URL: http://cms-core:8000
+      CMS_REVALIDATE_SECONDS: ${CMS_REVALIDATE_SECONDS:-60}
+      NEXT_PUBLIC_SITE_NAME: ${BLOG_SITE_NAME:-Clover Journal}
+      NEXT_PUBLIC_SITE_TAGLINE: ${BLOG_SITE_TAGLINE:-Un jardín de ideas, código y sueños}
+      NEXT_PUBLIC_SITE_URL: https://${BLOG_DOMAIN}
+      NEXT_PUBLIC_LANDING_URL: ${LANDING_PUBLIC_URL:-https://eui18.github.io/landing-Vio/}
+      NEXT_PUBLIC_METRICS_API_BASE_URL: https://${METRICS_DOMAIN}
+      NEXT_PUBLIC_METRICS_PROJECT_ID: blog
+      NEXT_PUBLIC_METRICS_ENABLED: "true"
+      NEXT_PUBLIC_DATA_SOURCE_MODE: api
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - cms_internal
+
+  # ============================================================================
   # Proxy Inverso Nginx + Certificados Let's Encrypt
   # ============================================================================
   nginx:
@@ -180,12 +221,14 @@ services:
     restart: unless-stopped
     depends_on:
       - frontend-cms
+      - blog-vio
       - metrics-api
     ports:
       - "80:80"
       - "443:443"
     environment:
       CMS_DOMAIN: ${CMS_DOMAIN}
+      BLOG_DOMAIN: ${BLOG_DOMAIN}
       METRICS_DOMAIN: ${METRICS_DOMAIN}
     volumes:
       - ./nginx/cms.conf.template:/etc/nginx/templates/default.conf.template:ro

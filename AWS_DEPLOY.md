@@ -7,6 +7,7 @@ El ecosistema se desplegará en **una sola instancia AWS EC2 con Ubuntu 24.04 LT
 ### Servicios públicos
 
 - `https://CMS_DOMAIN` → Frontend Next.js (`frontend-cms:3000`).
+- `https://BLOG_DOMAIN` → Blog editorial independiente Next.js (`blog-vio:3000`).
 - `https://METRICS_DOMAIN/api/v1/events` → API de métricas (`metrics-api:8002`).
 
 ### Servicios internos
@@ -40,12 +41,13 @@ No abrir los puertos 3000, 5432, 8000, 8001 ni 8002.
 
 ## 4. Dominios y DNS
 
-Configurar dos registros DNS tipo A apuntando a la Elastic IP de EC2:
+Configurar tres registros DNS tipo A (o subdominios DuckDNS) apuntando a la Elastic IP de EC2:
 
 1. `CMS_DOMAIN` → IP pública de EC2.
-2. `METRICS_DOMAIN` → IP pública de EC2.
+2. `BLOG_DOMAIN` → IP pública de EC2.
+3. `METRICS_DOMAIN` → IP pública de EC2.
 
-Los dos dominios deben resolver correctamente antes de solicitar los certificados TLS.
+Los tres dominios deben resolver correctamente antes de solicitar los certificados TLS.
 
 ## 5. Estructura de carpetas en EC2
 
@@ -54,6 +56,7 @@ La estructura debe respetar las rutas utilizadas en `docker-compose.yml`:
 ```text
 ~/proyecto-cms/
 ├── api-cms/
+├── blog-Vio/
 ├── Builder-API/
 ├── Metrics-API/
 ├── frontend-cms/
@@ -122,6 +125,8 @@ Clonar los repositorios:
 
 ```bash
 git clone https://github.com/Eui18/Api_cms.git api-cms
+
+git clone https://github.com/Eui18/blog-Vio.git blog-Vio
 
 git clone https://github.com/Eui18/Builder-API.git Builder-API
 
